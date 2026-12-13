@@ -41,7 +41,7 @@ public:
     void setCycleHookAfterSnapshot(std::function<void()>);
     void setRollbackHookForTesting(std::function<void()>);
     void setBeforeFieldWriteHookForTesting(std::function<void(size_t)> hook) { beforeFieldWrite_ = std::move(hook); }
-    bool bindForTesting(ProcessMemory*, uint64_t, uint64_t fuelCorrectionOffset = 0x1158);
+    bool bindForTesting(ProcessMemory*, uint64_t, uint64_t fuelCorrectionOffset = 0x1158, uint64_t fuelRatioOffset = 0x1B8);
     bool probeForTesting(VehicleAddresses*,std::string*);
     void setCommandsForTesting(bool fuel, bool damage, bool electric = false);
     VehicleCommandState commands() const;
@@ -62,6 +62,7 @@ private:
     DWORD pid_ = 0;
     uint64_t rootGlobal_ = 0;
     uint64_t fuelCorrectionOffset_ = 0x1158;
+    uint64_t fuelRatioOffset_ = 0x1B8;
     mutable std::mutex commandMutex_;
     VehicleCommandState command_;
     std::mutex writeMutex_;

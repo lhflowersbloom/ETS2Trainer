@@ -1311,9 +1311,14 @@ int runGameSelftest(const std::wstring& outPath) {
     check("美卡拒绝错误版本", !layoutFingerprintMatches(atsProfile, atsProfile.timestamp+1, atsProfile.imageSize, atsProfile.rootInstruction), "");
     check("美卡拒绝欧卡签名", !layoutFingerprintMatches(atsProfile, atsProfile.timestamp, atsProfile.imageSize, layoutProfile(GameId::Ets2).rootInstruction), "");
     const auto& etsProfiles=layoutProfiles(GameId::Ets2);
-    check("欧卡保留旧版并加入 1.61.1.9",etsProfiles.size()==2&&std::string(etsProfiles[0].version)=="1.61.1.1"&&
-        std::string(etsProfiles[1].version)=="1.61.1.9","");
+    check("欧卡保留旧版并加入 1.61.1.9 与 1.62.3.3",etsProfiles.size()==3&&std::string(etsProfiles[0].version)=="1.61.1.1"&&
+        std::string(etsProfiles[1].version)=="1.61.1.9"&&std::string(etsProfiles[2].version)=="1.62.3.3","");
     const auto& etsNew=etsProfiles.at(1);
+    const auto& ets162=etsProfiles.at(2);
+    check("欧卡 1.62.3.3 正确指纹及燃油公式通过",
+        layoutFingerprintMatches(ets162,0x6AF6FD2F,0x39BE000,ets162.rootInstruction)&&
+        layoutFuelFormulaMatches(ets162,ets162.fuelFormulaInstruction)&&
+        ets162.fuelCorrectionOffset==0x1158&&ets162.fuelRatioOffset==0x1C0,"");
     check("欧卡新版正确指纹通过",layoutFingerprintMatches(etsNew,0x6ACDF049,0x398B000,etsNew.rootInstruction),"");
     check("欧卡新版拒绝不同构建",!layoutFingerprintMatches(etsNew,etsNew.timestamp+1,etsNew.imageSize,etsNew.rootInstruction)&&
         !layoutFingerprintMatches(etsNew,etsNew.timestamp,etsNew.imageSize+0x1000,etsNew.rootInstruction),"");
@@ -1601,6 +1606,16 @@ int runGameSelftest(const std::wstring& outPath) {
                 put(context,0x1158,0.02f);put(context,0x1180,425.f);
                 fixture.bindForTesting(&memory,reinterpret_cast<uint64_t>(&rootPointer));
                 check("旧版车辆仍读取旧校正字段",fixture.probeForTesting(&fields,&error)&&fields.fuelCorrection==address(context)+0x1158,error);
+                put(truck,0x1B8,425.f);put(truck,0x1C0,0.4f);put(context,0x1158,0.02f);
+                fixture.bindForTesting(&memory,reinterpret_cast<uint64_t>(&rootPointer),ets162.fuelCorrectionOffset,ets162.fuelRatioOffset);
+                const bool probed162=fixture.probeForTesting(&fields,&error);
+                check("1.62.3.3 车辆解析使用新油量比偏移 0x1C0",probed162&&fields.fuel==address(truck)+0x1C0&&fields.fuelCorrection==address(context)+0x1158,error);
+                fixture.setCommandsForTesting(true,false);
+                const auto applied162=probed162?fixture.runMaintenanceCycle(fields,false,&error):VehicleLocker::CycleResult{};
+                float oldRatioSlot=0,newRatio162=0,corr162=1;
+                ::memcpy(&oldRatioSlot,truck.data()+0x1B8,4);::memcpy(&newRatio162,truck.data()+0x1C0,4);::memcpy(&corr162,context.data()+0x1158,4);
+                check("1.62.3.3 燃油事务写入 0x1C0 与 0x1158 且不碰 0x1B8",applied162.action==VehicleLocker::CycleAction::Applied&&
+                    newRatio162==1&&corr162==0&&oldRatioSlot==425,error);
             }
             float fuel = 0.5f, correction = 0.05f, damage = 0.3f, sentinel = 7.0f;
             VehicleAddresses a;

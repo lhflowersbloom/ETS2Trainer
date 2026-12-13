@@ -119,6 +119,7 @@ bool VehicleLocker::locateRootGlobal(std::string* error) {
     if (!verifyGameLayout(*memory_, &base, error, &matched)) return false;
     const auto& profile = *matched;
     fuelCorrectionOffset_=profile.fuelCorrectionOffset;
+    fuelRatioOffset_=profile.fuelRatioOffset;
     int32_t displacement = 0;
     ::memcpy(&displacement, profile.rootInstruction.data() + 3, sizeof(displacement));
     rootGlobal_ = base + profile.rootRva + 7 + static_cast<int64_t>(displacement);
@@ -165,7 +166,7 @@ bool VehicleLocker::resolveAndValidate(VehicleAddresses* addresses,
     float capacity = 0.0f, ratio = 0.0f, correction = 0.0f;
     std::array<float, 8> wearParts{};
     if (!readFloat(*memory_, truck + kTruckFuelCapacity, &capacity) ||
-        !readFloat(*memory_, truck + kTruckFuelRatio, &ratio) ||
+        !readFloat(*memory_, truck + fuelRatioOffset_, &ratio) ||
         !readFloat(*memory_, context + fuelCorrectionOffset_, &correction) ||
         !readFloat(*memory_, truck + kTruckEngineWear, &wearParts[0]) ||
         !readFloat(*memory_, truck + kTruckEnginePermanent, &wearParts[1]) ||
@@ -190,7 +191,7 @@ bool VehicleLocker::resolveAndValidate(VehicleAddresses* addresses,
         }
     }
 
-    found.fuel = truck + kTruckFuelRatio;
+    found.fuel = truck + fuelRatioOffset_;
     found.fuelCorrection = context + fuelCorrectionOffset_;
     found.damageFields = {
         truck + kTruckEngineWear,        truck + kTruckEnginePermanent,
@@ -433,12 +434,13 @@ void VehicleLocker::setRollbackHookForTesting(std::function<void()> hook) {
     rollbackHookForTesting_ = std::move(hook);
 }
 
-bool VehicleLocker::bindForTesting(ProcessMemory* memory, uint64_t rootGlobal,uint64_t fuelCorrectionOffset) {
+bool VehicleLocker::bindForTesting(ProcessMemory* memory, uint64_t rootGlobal,uint64_t fuelCorrectionOffset,uint64_t fuelRatioOffset) {
     stop();
     memory_ = memory;
     pid_ = 0;
     rootGlobal_ = rootGlobal;
     fuelCorrectionOffset_=fuelCorrectionOffset;
+    fuelRatioOffset_=fuelRatioOffset;
     if (!memory_ || !memory_->isOpen()) return false;
     return true;
 }
@@ -542,6 +544,7 @@ void VehicleLocker::stop() {
     pid_ = 0;
     rootGlobal_ = 0;
     fuelCorrectionOffset_=0x1158;
+    fuelRatioOffset_=kTruckFuelRatio;
     setStatus("未启用");
 }
 

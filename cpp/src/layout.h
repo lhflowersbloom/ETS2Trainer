@@ -15,6 +15,7 @@ struct LayoutProfile {
     const char* version = "";
     uint64_t fuelFormulaRva = 0;
     std::array<uint8_t,16> fuelFormulaInstruction{};
+    uint64_t fuelRatioOffset = 0x1B8;
 };
 const std::vector<LayoutProfile>& layoutProfiles(GameId game);
 const LayoutProfile& layoutProfile(GameId game);

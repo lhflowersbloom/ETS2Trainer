@@ -50,54 +50,80 @@ uint64_t bankMoneyOffset() { return selectedGame() == GameId::Ats ? ats_economy_
 uint64_t economyXpOffset() { return selectedGame() == GameId::Ats ? ats_economy_offsets::kXp : economy_offsets::kEconomyExperiencePoints; }
 uint64_t economyBankRefOffset() { return selectedGame() == GameId::Ats ? ats_economy_offsets::kBankRef : economy_offsets::kEconomyBankRef; }
 
+bool resolveVtableEconomyLayout(const ProcessMemory& memory, uint64_t* imageBase,
+                                uint64_t* bankVtableRva, uint64_t* economyVtableRva) {
+    if (selectedGame() == GameId::Ats) {
+        const auto& p = layoutProfile(GameId::Ats);
+        uint64_t base = 0;
+        if (imageBase) {
+            if (!memory.mainImage(&base)) return false;
+            *imageBase = base;
+        }
+        if (bankVtableRva) *bankVtableRva = p.bankVtableRva;
+        if (economyVtableRva) *economyVtableRva = p.economyVtableRva;
+        return p.bankVtableRva != 0 && p.economyVtableRva != 0;
+    }
+    uint64_t base = 0;
+    const LayoutProfile* matched = nullptr;
+    if (!verifyGameLayout(memory, &base, nullptr, &matched) || !matched ||
+        !matched->bankVtableRva || !matched->economyVtableRva) {
+        return false;
+    }
+    if (imageBase) *imageBase = base;
+    if (bankVtableRva) *bankVtableRva = matched->bankVtableRva;
+    if (economyVtableRva) *economyVtableRva = matched->economyVtableRva;
+    return true;
+}
+
 namespace {
 bool atsTypeMatches(const ProcessMemory& memory, uint64_t object, uint64_t vtableRva) {
     uint64_t base = 0, vtable = 0;
     return memory.mainImage(&base) && memory.read(object, &vtable, sizeof(vtable)) && vtable == base + vtableRva;
 }
-bool probeAtsBank(const ProcessMemory& memory, uint64_t address, ProbeResult* out) {
+bool probeVtableBank(const ProcessMemory& memory, uint64_t address, uint64_t bankVtableRva, ProbeResult* out) {
     ProbeResult r; r.address = address; r.maxScore = 7;
     auto reject = [&](const char* reason) { r.detail = reason; if (out) *out = r; return false; };
-    if (address < ats_economy_offsets::kMoney) return reject("美卡金额地址无效");
+    if (address < ats_economy_offsets::kMoney) return reject("银行金额地址无效");
     r.object = address - ats_economy_offsets::kMoney;
     int64_t fixed = 0, loan = 0; float ratio = 0, severity = 0;
     uint8_t enabled = 0;
-    if (!atsTypeMatches(memory, r.object, layoutProfile(GameId::Ats).bankVtableRva))
-        return reject("美卡银行对象类型不匹配");
+    if (!atsTypeMatches(memory, r.object, bankVtableRva))
+        return reject("银行对象类型不匹配");
     if (!readI64(memory,address,&r.value) || r.value < -1000000000000LL || r.value > 1000000000000LL)
-        return reject("美卡银行金额读取失败或超出范围");
+        return reject("银行金额读取失败或超出范围");
     if (!readI64(memory,r.object+0x18,&fixed) || fixed < 0 || fixed > 1000000)
-        return reject("美卡银行免赔额读取失败或超出范围");
+        return reject("银行免赔额读取失败或超出范围");
     if (!readF32(memory,r.object+0x20,&ratio) || ratio < 0 || ratio > 1)
-        return reject("美卡银行共保比例读取失败或超出 0～1");
+        return reject("银行共保比例读取失败或超出 0～1");
     // accident_severity is accumulated across accidents, not a normalized ratio.
     // Live ATS reached 1.69; only finite nonnegative values are required here.
     if (!readF32(memory,r.object+0x24,&severity) || severity < 0)
-        return reject("美卡银行事故累计值无效（必须有限且非负）");
+        return reject("银行事故累计值无效（必须有限且非负）");
     if (!memory.read(r.object+0x50,&enabled,1) || enabled > 1)
-        return reject("美卡银行 App 标志无效");
+        return reject("银行 App 标志无效");
     if (!readI64(memory,r.object+0x58,&loan) || loan < 0 || loan > 1000000000)
-        return reject("美卡银行贷款额度读取失败或超出范围");
-    r.score = 7; r.detail = "美卡银行类型、金额、免赔额、共保、事故、贷款和 App 标志核对通过";
+        return reject("银行贷款额度读取失败或超出范围");
+    r.score = 7; r.detail = "银行类型、金额、免赔额、共保、事故、贷款和 App 标志核对通过";
     if(out) *out=r;
     return true;
 }
-bool probeAtsEconomy(const ProcessMemory& memory, uint64_t address, ProbeResult* out) {
+bool probeVtableEconomy(const ProcessMemory& memory, uint64_t address, uint64_t bankVtableRva,
+                        uint64_t economyVtableRva, ProbeResult* out) {
     ProbeResult r; r.address=address; r.maxScore=8;
     if(address < ats_economy_offsets::kXp) return false;
     r.object=address-ats_economy_offsets::kXp;
     int32_t xp=0, minutes=0; float seconds=0; uint64_t bank=0;
-    if(!atsTypeMatches(memory,r.object,layoutProfile(GameId::Ats).economyVtableRva) ||
+    if(!atsTypeMatches(memory,r.object,economyVtableRva) ||
        !readI32(memory,address,&xp) || xp<0 || xp>1000000000 ||
        !memory.read(r.object+ats_economy_offsets::kBankRef,&bank,8) || !isCanonical(bank) ||
-       !probeAtsBank(memory,bank+ats_economy_offsets::kMoney,nullptr) ||
+       !probeVtableBank(memory,bank+ats_economy_offsets::kMoney,bankVtableRva,nullptr) ||
        !readI32(memory,r.object+0x19C,&minutes) || minutes<0 ||
        !readF32(memory,r.object+0x1A0,&seconds) || seconds<0 || seconds>60) return false;
     for(int i=0;i<6;++i) {
         int32_t skill=0;
         if(!readI32(memory,r.object+ats_economy_offsets::kSkills+4*i,&skill) || skill<0 || skill>6) return false;
     }
-    r.value=xp; r.score=8; r.detail="美卡经济类型、银行引用、经验、六项技能与游戏时间核对通过";
+    r.value=xp; r.score=8; r.detail="经济类型、银行引用、经验、六项技能与游戏时间核对通过";
     if(out) *out=r;
     return true;
 }
@@ -106,7 +132,9 @@ bool probeAtsEconomy(const ProcessMemory& memory, uint64_t address, ProbeResult*
 bool probeBankObject(const ProcessMemory& memory, uint64_t moneyAddress, ProbeResult* out) {
     ProbeResult result;
     result.maxScore = 7;
-    if (selectedGame() == GameId::Ats) return probeAtsBank(memory, moneyAddress, out);
+    uint64_t bankVt = 0;
+    if (resolveVtableEconomyLayout(memory, nullptr, &bankVt, nullptr))
+        return probeVtableBank(memory, moneyAddress, bankVt, out);
     if (!isCanonical(moneyAddress) || moneyAddress < economy_offsets::kBankMoneyAccount) return false;
     result.address = moneyAddress;
     result.object = moneyAddress - economy_offsets::kBankMoneyAccount;
@@ -180,7 +208,9 @@ bool probeBankObject(const ProcessMemory& memory, uint64_t moneyAddress, ProbeRe
 bool probeEconomyObject(const ProcessMemory& memory, uint64_t xpAddress, ProbeResult* out) {
     ProbeResult result;
     result.maxScore = 9;
-    if (selectedGame() == GameId::Ats) return probeAtsEconomy(memory, xpAddress, out);
+    uint64_t bankVt = 0, econVt = 0;
+    if (resolveVtableEconomyLayout(memory, nullptr, &bankVt, &econVt))
+        return probeVtableEconomy(memory, xpAddress, bankVt, econVt, out);
     if (!isCanonical(xpAddress) ||
         xpAddress < economy_offsets::kEconomyExperiencePoints) {
         return false;
@@ -269,8 +299,10 @@ bool probeEconomyObject(const ProcessMemory& memory, uint64_t xpAddress, ProbeRe
 bool economyReferencesBank(const ProcessMemory& memory, uint64_t economyObject,
                            uint64_t bankObject) {
     if (!isCanonical(economyObject) || !isCanonical(bankObject)) return false;
+    const uint64_t refOffset = resolveVtableEconomyLayout(memory)
+        ? ats_economy_offsets::kBankRef : economyBankRefOffset();
     int64_t ref = 0;
-    if (!readI64(memory, economyObject + economyBankRefOffset(), &ref)) return false;
+    if (!readI64(memory, economyObject + refOffset, &ref)) return false;
     return ref == (int64_t)bankObject;
 }
 
@@ -343,6 +375,9 @@ CandidatePick pickBestEconomyFromBankRefs(const ProcessMemory& memory,
                                           uint64_t requiredBank, size_t cap) {
     CandidatePick pick;
     std::set<uint64_t> seenObjects;
+    const bool useVtable = resolveVtableEconomyLayout(memory);
+    const uint64_t bankRefOff = useVtable ? ats_economy_offsets::kBankRef : economyBankRefOffset();
+    const uint64_t xpOff = useVtable ? ats_economy_offsets::kXp : economyXpOffset();
     const size_t limit = bankPointerSlots.size() < cap ? bankPointerSlots.size() : cap;
     for (size_t i = 0; i < limit; ++i) {
         const uint64_t slot = bankPointerSlots[i];
@@ -350,15 +385,16 @@ CandidatePick pickBestEconomyFromBankRefs(const ProcessMemory& memory,
         int64_t slotValue = 0;
         if (!readI64(memory, slot, &slotValue)) continue;
         if (requiredBank && (uint64_t)slotValue != requiredBank) continue;
-        const uint64_t economy = economyFromBankPointer(slot);
+        if (slot < bankRefOff) continue;
+        const uint64_t economy = slot - bankRefOff;
         if (!economy) continue;
-        // 经验地址 = 经济对象 + 0x780（由槽位反推，这里只加一次偏移）
+        // 经验地址 = 经济对象 + xpOff（由槽位反推，这里只加一次偏移）
         ProbeResult probe;
-        if (!probeEconomyObject(memory, economy + economyXpOffset(),
+        if (!probeEconomyObject(memory, economy + xpOff,
                                 &probe)) {
             continue;
         }
-        // 对象关系校验：经济对象 +0x18 必须引用指定 bank
+        // 对象关系校验：经济对象 bank 引用必须指向指定 bank
         if (requiredBank && !economyReferencesBank(memory, economy, requiredBank)) continue;
         mergeCandidate(&pick, &seenObjects, probe);
     }

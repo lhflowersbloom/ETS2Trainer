@@ -63,6 +63,8 @@ constexpr uint64_t kMoney = 0x10, kBankRef = 0x10, kXp = 0x77C, kSkills = 0x780;
 uint64_t bankMoneyOffset();
 uint64_t economyXpOffset();
 uint64_t economyBankRefOffset();
+bool resolveVtableEconomyLayout(const ProcessMemory& memory, uint64_t* imageBase = nullptr,
+                                uint64_t* bankVtableRva = nullptr, uint64_t* economyVtableRva = nullptr);
 
 // 一个候选地址的校验结果：score 越高越可信，detail 供界面显示。
 struct ProbeResult {

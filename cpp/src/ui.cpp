@@ -2962,16 +2962,16 @@ void startLocateEconomy(AppState& app) {
         app.locateStatus = "还没有附加到游戏进程。";
         return;
     }
-    const bool atsAuto = selectedGame() == GameId::Ats;
+    uint64_t imageBase = 0, bankVt = 0, econVt = 0;
+    const bool vtableAuto = resolveVtableEconomyLayout(app.mem, &imageBase, &bankVt, &econVt);
     double moneyValue = 0.0;
-    if (atsAuto) {
-        uint64_t imageBase = 0;
+    if (vtableAuto) {
         if (!verifyGameLayout(app.mem, &imageBase, &app.locateStatus)) {
             app.autoWriteMoneyAfterLocate = app.autoWriteXpAfterLocate = false;
             logLine(app.locateStatus);
             return;
         }
-        moneyValue = static_cast<double>(imageBase + layoutProfile(GameId::Ats).bankVtableRva);
+        moneyValue = static_cast<double>(imageBase + bankVt);
     } else if (!parseNumber(app.moneyCurrent, false, &moneyValue)) {
         app.locateStatus = "请先在「游戏当前值」里填写游戏里显示的当前金钱。";
         return;
@@ -3006,10 +3006,10 @@ void startLocateEconomy(AppState& app) {
     app.progressDone.store(0);
     app.progressTotal.store(2);
     app.progressNote = "结构化定位：查找金额";
-    app.locateStatus = atsAuto ? "定位中：按美卡银行类型寻找当前金额对象…" : "定位中：在内存里寻找与当前金额一致的 bank 对象…";
+    app.locateStatus = vtableAuto ? "定位中：按银行类型自动寻找当前资金与经验对象…" : "定位中：在内存里寻找与当前金额一致的 bank 对象…";
     logLine("开始结构化定位金钱/经验（按当前游戏独立运行时布局）");
 
-    app.worker = std::thread([&app, moneyValue, atsAuto, xpValue, hasXp, workers, regionCap,
+    app.worker = std::thread([&app, moneyValue, vtableAuto, xpValue, hasXp, workers, regionCap,
                               autoWriteMoney, autoWriteXp, moneyTargetValue, moneyTargetValid,
                               moneyTargetError, xpTargetValue, xpTargetValid,
                               xpTargetError]() {
@@ -3032,7 +3032,7 @@ void startLocateEconomy(AppState& app) {
             moneyScan.firstScan(moneyValue, opt, progressFn, cancelFn);
         if (!app.cancel.load() && moneyHits > 0) {
             std::vector<uint64_t> moneyFields = moneyScan.addresses();
-            if (atsAuto) for (auto& address : moneyFields) address += ats_economy_offsets::kMoney;
+            if (vtableAuto) for (auto& address : moneyFields) address += ats_economy_offsets::kMoney;
             const CandidatePick pick = pickBestBankCandidate(app.mem, moneyFields, kEconomyProbeCap);
             if (pick.truncated) {
                 result.moneyTruncated = true;
@@ -3064,7 +3064,7 @@ void startLocateEconomy(AppState& app) {
                 }
             }
         } else if (!app.cancel.load()) {
-            result.moneyDetail = atsAuto ? "未找到美卡银行类型对象，请确认存档已加载后重新定位" : "内存中没有找到与当前金额一致的数值（可在游戏里买卖一次让金额变化后重试）";
+            result.moneyDetail = vtableAuto ? "未找到银行类型对象，请确认存档已加载后重新定位" : "内存中没有找到与当前金额一致的数值（可在游戏里买卖一次让金额变化后重试）";
         }
 
         app.progressDone.store(1);
@@ -3246,13 +3246,15 @@ void directModifyMoney(AppState& app) {
         return;
     }
     double current = 0.0;
-    if (selectedGame() == GameId::Ets2 && !parseNumber(app.moneyCurrent, false, &current)) {
+    const bool vtableAuto = resolveVtableEconomyLayout(app.mem);
+    if (!vtableAuto && selectedGame() == GameId::Ets2 && !parseNumber(app.moneyCurrent, false, &current)) {
         app.locateStatus = "第一次使用需要引导定位：把游戏里显示的当前金额填到「游戏当前值」，"
                            "再点「直接改钱」（之后就不需要再填了）。";
         return;
     }
     app.autoWriteMoneyAfterLocate = true;
-    app.locateStatus = "尚未定位：先自动定位（约 10~25 秒），成功后立即直接写入目标金额。";
+    app.locateStatus = vtableAuto ? "正在按银行类型自动定位，成功后立即写入目标金额…"
+                                  : "尚未定位：先自动定位（约 10~25 秒），成功后立即直接写入目标金额。";
     startLocateEconomy(app);
 }
 
@@ -3283,13 +3285,15 @@ void directModifyXp(AppState& app) {
         return;
     }
     double current = 0.0;
-    if (selectedGame() == GameId::Ets2 && !parseNumber(app.moneyCurrent, false, &current)) {
+    const bool vtableAuto = resolveVtableEconomyLayout(app.mem);
+    if (!vtableAuto && selectedGame() == GameId::Ets2 && !parseNumber(app.moneyCurrent, false, &current)) {
         app.locateStatus = "经验地址随金钱定位一并取得：把游戏里显示的当前金额填到「游戏当前值」，"
                            "再点「直接改经验」。";
         return;
     }
     app.autoWriteXpAfterLocate = true;
-    app.locateStatus = "尚未定位：先自动定位（约 10~25 秒），成功后立即直接写入目标经验。";
+    app.locateStatus = vtableAuto ? "正在按银行类型自动定位，成功后立即写入目标经验…"
+                                  : "尚未定位：先自动定位（约 10~25 秒），成功后立即直接写入目标经验。";
     startLocateEconomy(app);
 }
 
@@ -3424,16 +3428,27 @@ void renderMoneyTab(AppState& app) {
         return;
     }
     const bool inputsLocked = app.busy.load();
-    if (!app.locatedMoneyAddress && selectedGame() == GameId::Ets2) {
-        ui::beginCard("##economy_seed", "首次定位");
-        ui::text(ui::muted, "填写游戏里显示的当前金额，随后应用目标资金或经验。首次定位约需 10–25 秒。");
-        ::ImGui::BeginDisabled(inputsLocked);
-        ::ImGui::SetNextItemWidth(std::min(340.0f, ::ImGui::GetContentRegionAvail().x));
-        ::ImGui::InputTextWithHint("##current", "游戏当前金额", app.moneyCurrent, 32,
-            ImGuiInputTextFlags_CharsDecimal);
-        ::ImGui::EndDisabled();
-        ui::endCard();
-        ::ImGui::Spacing();
+    const bool vtableAuto = app.mem.isOpen() && resolveVtableEconomyLayout(app.mem);
+    if (!app.locatedMoneyAddress) {
+        if (vtableAuto) {
+            ui::beginCard("##economy_seed", "自动定位");
+            ui::text(ui::muted, "当前版本已支持按银行类型自动定位，无需填写当前金额；可直接点下方「应用目标金额 / 经验」，或先读取当前值。");
+            ::ImGui::BeginDisabled(inputsLocked);
+            if (ui::primaryButton("自动读取当前资金与经验")) startLocateEconomy(app);
+            ::ImGui::EndDisabled();
+            ui::endCard();
+            ::ImGui::Spacing();
+        } else if (selectedGame() == GameId::Ets2) {
+            ui::beginCard("##economy_seed", "首次定位");
+            ui::text(ui::muted, "填写游戏里显示的当前金额，随后应用目标资金或经验。首次定位约需 10–25 秒。");
+            ::ImGui::BeginDisabled(inputsLocked);
+            ::ImGui::SetNextItemWidth(std::min(340.0f, ::ImGui::GetContentRegionAvail().x));
+            ::ImGui::InputTextWithHint("##current", "游戏当前金额", app.moneyCurrent, 32,
+                ImGuiInputTextFlags_CharsDecimal);
+            ::ImGui::EndDisabled();
+            ui::endCard();
+            ::ImGui::Spacing();
+        }
     }
     const int columns = ::ImGui::GetContentRegionAvail().x >= 760 ? 2 : 1;
     if (::ImGui::BeginTable("##economy_cards", columns, ImGuiTableFlags_SizingStretchSame)) {

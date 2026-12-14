@@ -200,8 +200,8 @@ public:
     // 尽力写回原值后再 detach（用于退出、分离、重新附加）。
     void restoreAndDetach();
 
-    // scale: 1.0 = 原厂扭矩；raiseLimit 为真时把转速上限提高 10%。
-    bool apply(float scale, bool raiseLimit, std::string* error);
+    // scale: 1.0 = 原厂扭矩；raiseLimit 为真时把转速上限提高 10%；rpmScale > 1.0 时按指定倍率提高转速上限。
+    bool apply(float scale, bool raiseLimit, std::string* error, float rpmScale = 0.0f);
     // 写回当前对象的原厂值并停止保持。
     bool release(std::string* error);
     // 单次保持/复查：重新定位、处理换车、失败即恢复。后台线程每秒调用一次。
@@ -253,11 +253,11 @@ private:
 
     enum class RestoreOutcome { Ok, NotOurs, Failed };
 
-    bool applyLocked(float scale, bool raiseLimit, std::string* error);
+    bool applyLocked(float scale, bool raiseLimit, float rpmScale, std::string* error);
     bool maintenanceLocked(std::string* error);
     RestoreOutcome restoreObjectLocked(uint64_t address, std::string* detail);
     bool restoreActiveLocked(bool strict, std::string* error);
-    bool computeValuesLocked(const ObjectState& state, float scale, bool raiseLimit,
+    bool computeValuesLocked(const ObjectState& state, float scale, bool raiseLimit, float rpmScale,
                              EngineFieldValues* out, std::string* error) const;
     bool writeValuesLocked(uint64_t address, ObjectState& state,
                            const EngineFieldValues& values, std::string* error);
@@ -291,6 +291,7 @@ private:
     bool invalidatedRecord_ = false;
     float scale_ = 1.0f;
     bool raiseLimit_ = false;
+    float rpmScale_ = 1.0f;
     uint64_t activeObject_ = 0;
     std::map<uint64_t, ObjectState> objects_;
 

@@ -16,6 +16,7 @@ struct TelemetrySnapshot {
     uint32_t gameMajor = 0;
     uint32_t gameMinor = 0;
     uint32_t game = 0;  // 1=ETS2, 2=ATS
+    uint32_t gameTimeMinutes = 0;  // common_ui.time_abs (minutes since day 0 00:00)
     float scale = 0.0f;
     float fuelCapacity = 0.0f;
     float speed = 0.0f;

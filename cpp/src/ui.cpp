@@ -1275,7 +1275,10 @@ void toggleAutoVehicleLock(AppState& app, bool fuel, bool enabled, bool electric
 // ---------- 发动机动力调节 ----------
 namespace {
 
-constexpr float kEngineScales[] = {1.0f, 1.25f, 1.50f, 2.00f};
+constexpr float kEngineScales[] = {1.0f, 1.25f, 1.50f, 2.00f, 3.00f, 5.00f, 8.00f, 10.00f};
+constexpr int   kEngineScaleCount = static_cast<int>(sizeof(kEngineScales) / sizeof(kEngineScales[0]));
+constexpr float kEngineRpmScales[] = {1.0f, 1.10f, 1.50f, 2.00f, 3.00f, 3.50f};
+constexpr int   kEngineRpmCount = static_cast<int>(sizeof(kEngineRpmScales) / sizeof(kEngineRpmScales[0]));
 
 // 创建（并按需恢复上次运行的记录）动力调节器。
 EngineTuner& ensureEngineTuner(AppState& app) {
@@ -1309,22 +1312,28 @@ std::string multiplayerSummary() {
 
 }  // namespace
 
-void applyEnginePower(AppState& app, int option, bool raiseLimit) {
+void applyEnginePower(AppState& app, int option, bool raiseLimit, int rpmOption) {
     if (!supportsVerifiedStructures(selectedGame())) {
         app.enginePowerOption = 0;
         app.engineRaiseLimit = false;
+        app.engineRpmOption = 0;
         app.engineStatus = structuralWriteBlockReason();
         logLine(app.engineStatus);
         return;
     }
-    const int index = (option < 0 || option > 3) ? 0 : option;
+    const int index = (option < 0 || option >= kEngineScaleCount) ? 0 : option;
+    const int rpmIdx = (rpmOption >= 0 && rpmOption < kEngineRpmCount)
+        ? rpmOption : (raiseLimit ? 1 : 0);
+    const float rpmScale = kEngineRpmScales[rpmIdx];
+    const bool effectiveRaise = rpmIdx > 0;
     EngineTuner& tuner = ensureEngineTuner(app);
 
-    if (index == 0 && !raiseLimit) {
+    if (index == 0 && !effectiveRaise) {
         std::string error;
         const bool ok = tuner.release(&error);
         app.enginePowerOption = 0;
         app.engineRaiseLimit = false;
+        app.engineRpmOption = 0;
         app.engineStateText = tuner.exportState();
         app.engineStatus = ok ? "已恢复原厂动力" : ("已关闭动力调节（" + error + "）");
         saveSettings(app);
@@ -1335,6 +1344,7 @@ void applyEnginePower(AppState& app, int option, bool raiseLimit) {
     if (!ensureAttached(app)) {
         app.enginePowerOption = 0;
         app.engineRaiseLimit = false;
+        app.engineRpmOption = 0;
         app.engineStatus = "还没有附加到游戏进程";
         return;
     }
@@ -1345,6 +1355,7 @@ void applyEnginePower(AppState& app, int option, bool raiseLimit) {
     if (mp.blocksWrite()) {
         app.enginePowerOption = 0;
         app.engineRaiseLimit = false;
+        app.engineRpmOption = 0;
         app.engineStatus = "已拒绝修改发动机数据：" + mp.detail;
         logLine(app.engineStatus);
         return;
@@ -1358,8 +1369,10 @@ void applyEnginePower(AppState& app, int option, bool raiseLimit) {
                      engineGuardFor(app.pid));
     }
     std::string error;
-    const bool ok = tuner.apply(kEngineScales[index], raiseLimit, &error);    app.enginePowerOption = ok ? index : 0;
-    app.engineRaiseLimit = ok ? raiseLimit : false;
+    const bool ok = tuner.apply(kEngineScales[index], effectiveRaise, &error, rpmScale);
+    app.enginePowerOption = ok ? index : 0;
+    app.engineRaiseLimit = ok ? effectiveRaise : false;
+    app.engineRpmOption = ok ? rpmIdx : 0;
     app.engineStateText = tuner.exportState();
     app.engineStatus = ok ? tuner.status() : ("动力调节失败：" + error);
     if (ok && mp.kind == MultiplayerKind::Unknown) {
@@ -3634,7 +3647,7 @@ void renderVehicleTabImpl(AppState& app) {
         ::ImGui::TextDisabled(telemetry ? "发动机 / 变速箱 / 车身 / 车轮" : "未读取到有效车辆状态");
         ::ImGui::TableNextColumn();
         ::ImGui::TextDisabled("当前动力倍率");
-        ui::heading(fmt("%.2f ×", kEngineScales[std::clamp(app.enginePowerOption, 0, 3)]).c_str(), 29);
+        ui::heading(fmt("%.2f ×", kEngineScales[std::clamp(app.enginePowerOption, 0, kEngineScaleCount - 1)]).c_str(), 29);
         ::ImGui::TextDisabled(app.enginePowerOption == 0 ? "原厂基准" : "后台保持中");
         ::ImGui::EndTable();
     }
@@ -3654,25 +3667,36 @@ void renderVehicleTabImpl(AppState& app) {
     if (::ImGui::BeginTable("##vehicle_controls", columns, ImGuiTableFlags_SizingStretchSame)) {
         ::ImGui::TableNextColumn();
         ui::beginCard("##engine_power", "动力调校");
-        ::ImGui::TextDisabled("目标倍率 / 应用后生效");
-        ui::heading(fmt("%.2f ×", kEngineScales[std::clamp(app.engineDraftOption, 0, 3)]).c_str(), 36);
+        ::ImGui::TextDisabled("目标扭矩倍率 / 应用后生效");
+        ui::heading(fmt("%.2f ×", kEngineScales[std::clamp(app.engineDraftOption, 0, kEngineScaleCount - 1)]).c_str(), 36);
         ::ImGui::SetNextItemWidth(-1);
-        ::ImGui::SliderInt("##power_draft", &app.engineDraftOption, 0, 3, "", ImGuiSliderFlags_NoInput);
-        static const char* presets[] = {"原厂", "1.25×", "1.50×", "2.00×"};
-        for (int i = 0; i < 4; ++i) {
-            if (i) ui::nextButton(presets[i]);
+        ::ImGui::SliderInt("##power_draft", &app.engineDraftOption, 0, kEngineScaleCount - 1, "", ImGuiSliderFlags_NoInput);
+        static const char* presets[] = {"原厂", "1.25×", "1.50×", "2.00×", "3.00×", "5.00×", "8.00×", "10.0×"};
+        for (int i = 0; i < kEngineScaleCount; ++i) {
+            if (i && i != 4) ui::nextButton(presets[i]);
             if (ui::choice(presets[i], app.engineDraftOption == i)) app.engineDraftOption = i;
         }
         ::ImGui::Spacing();
-        ::ImGui::Checkbox("转速上限 +10%", &app.engineDraftRaiseLimit);
+        ::ImGui::TextDisabled("转速上限倍率（决定最高极速，400~500 码建议 3.0×~3.5×）");
+        static const char* rpmPresets[] = {"原厂", "+10%", "1.5×", "2.0×", "3.0×(约450码)", "3.5×(约520码)"};
+        for (int i = 0; i < kEngineRpmCount; ++i) {
+            if (i && i != 4) ui::nextButton(rpmPresets[i]);
+            if (ui::choice(rpmPresets[i], app.engineDraftRpmOption == i)) {
+                app.engineDraftRpmOption = i;
+                app.engineDraftRaiseLimit = (i > 0);
+            }
+        }
         ::ImGui::Spacing();
         if (ui::primaryButton("应用调校")) {
-            applyEnginePower(app, app.engineDraftOption, app.engineDraftRaiseLimit);
+            applyEnginePower(app, app.engineDraftOption, app.engineDraftRpmOption > 0, app.engineDraftRpmOption);
             app.engineDraftSourceOption = -1;
         }
         ui::nextButton("恢复原厂");
         if (::ImGui::Button("恢复原厂")) {
-            applyEnginePower(app, 0, false);
+            app.engineDraftOption = 0;
+            app.engineDraftRpmOption = 0;
+            app.engineDraftRaiseLimit = false;
+            applyEnginePower(app, 0, false, 0);
             app.engineDraftSourceOption = -1;
         }
         ::ImGui::Spacing();
@@ -3722,6 +3746,33 @@ void renderVehicleTabImpl(AppState& app) {
             if (app.autoElectricLock) toggleAutoVehicleLock(app, true, false, true);
             if (app.autoDamageLock) toggleAutoVehicleLock(app, false, false);
         }
+        ::ImGui::Spacing();
+        ::ImGui::Separator();
+        ::ImGui::Spacing();
+        ::ImGui::TextDisabled("快捷时间调整（通过游戏控制台）");
+        auto advanceTimeHours = [&app](int deltaHours) {
+            TelemetrySnapshot snap;
+            if (readTelemetry(&snap, nullptr) && snap.gameTimeMinutes > 0) {
+                const uint32_t curH = (snap.gameTimeMinutes / 60) % 24;
+                const uint32_t curM = snap.gameTimeMinutes % 60;
+                const uint32_t nextMin = snap.gameTimeMinutes + static_cast<uint32_t>(deltaHours) * 60;
+                const uint32_t nextH = (nextMin / 60) % 24;
+                const uint32_t nextM = nextMin % 60;
+                const std::string cmd = fmt("g_set_time %u %u", nextH, nextM);
+                logLine(fmt("时间 +%d 小时：%02u:%02u → %02u:%02u（%s）", deltaHours, curH, curM, nextH, nextM, cmd.c_str()));
+                sendConsole(app, cmd);
+            } else {
+                const int fallbackH = (deltaHours >= 12) ? 12 : 8;
+                const std::string cmd = fmt("g_set_time %d 0", fallbackH);
+                logLine(fmt("未读到遥测当前时间，已改为设为白天 %02d:00（%s）", fallbackH, cmd.c_str()));
+                sendConsole(app, cmd);
+            }
+        };
+        if (::ImGui::Button("时间 +8 小时")) advanceTimeHours(8);
+        ui::nextButton("时间 +12 小时");
+        if (::ImGui::Button("时间 +12 小时")) advanceTimeHours(12);
+        ui::nextButton("设为白天 09:00");
+        if (::ImGui::Button("设为白天 09:00")) sendConsole(app, "g_set_time 9 0");
         ::ImGui::Spacing();
         ::ImGui::Separator();
         ui::text(ui::muted, multiplayerSummary().c_str());
@@ -4292,6 +4343,32 @@ void renderConsoleTabImpl(AppState& app) {
     ::ImGui::InputText("##cmd", app.consoleCmd, sizeof(app.consoleCmd));
     ui::next(220);
     if (::ImGui::Button("发送到游戏", ImVec2(120, 0))) sendConsole(app, app.consoleCmd);
+
+    ::ImGui::Spacing();
+    ::ImGui::TextWrapped("%s", "快捷推进时间");
+    auto advanceTimeConsole = [&app](int deltaHours) {
+        TelemetrySnapshot snap;
+        if (readTelemetry(&snap, nullptr) && snap.gameTimeMinutes > 0) {
+            const uint32_t curH = (snap.gameTimeMinutes / 60) % 24;
+            const uint32_t curM = snap.gameTimeMinutes % 60;
+            const uint32_t nextMin = snap.gameTimeMinutes + static_cast<uint32_t>(deltaHours) * 60;
+            const uint32_t nextH = (nextMin / 60) % 24;
+            const uint32_t nextM = nextMin % 60;
+            const std::string cmd = fmt("g_set_time %u %u", nextH, nextM);
+            logLine(fmt("时间 +%d 小时：%02u:%02u → %02u:%02u（%s）", deltaHours, curH, curM, nextH, nextM, cmd.c_str()));
+            sendConsole(app, cmd);
+        } else {
+            const int fallbackH = (deltaHours >= 12) ? 12 : 8;
+            const std::string cmd = fmt("g_set_time %d 0", fallbackH);
+            logLine(fmt("未读到遥测当前时间，已改为设为白天 %02d:00（%s）", fallbackH, cmd.c_str()));
+            sendConsole(app, cmd);
+        }
+    };
+    if (::ImGui::Button("时间 +8 小时", ImVec2(120, 0))) advanceTimeConsole(8);
+    ::ImGui::SameLine();
+    if (::ImGui::Button("时间 +12 小时", ImVec2(120, 0))) advanceTimeConsole(12);
+    ::ImGui::SameLine();
+    if (::ImGui::Button("设为白天 09:00", ImVec2(120, 0))) sendConsole(app, "g_set_time 9 0");
 
     ::ImGui::Spacing();
     ::ImGui::TextWrapped("%s", "常用命令");

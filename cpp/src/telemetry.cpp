@@ -70,6 +70,7 @@ bool decodeTelemetryBuffer(const void* raw, size_t size, TelemetrySnapshot* out,
     s.gameMajor = loadAt<uint32_t>(data, 44);
     s.gameMinor = loadAt<uint32_t>(data, 48);
     s.game = loadAt<uint32_t>(data, 52);
+    s.gameTimeMinutes = loadAt<uint32_t>(data, 64);
     s.scale = loadAt<float>(data, 700);
     s.fuelCapacity = loadAt<float>(data, 704);
     s.speed = loadAt<float>(data, 948);

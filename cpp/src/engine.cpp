@@ -225,8 +225,8 @@ bool readEngineSignature(const ProcessMemory& memory, uint64_t address, float* t
     readFloat(memory, address + engine_runtime::kResistanceTorque, resistance);
     if (!inRange(*torque, 100.0f, 60000.0f)) return false;  // 允许已被本程序放大的扭矩
     if (!inRange(*rpmIdle, 300.0f, 1200.0f)) return false;
-    if (!inRange(*rpmLimit, 1200.0f, (selectedGame() == GameId::Ats ? 10000.0f : 4500.0f))) return false;
-    if (!inRange(*rpmLimitNeutral, 1200.0f, (selectedGame() == GameId::Ats ? 10000.0f : 4500.0f))) return false;
+    if (!inRange(*rpmLimit, 1200.0f, 12000.0f)) return false;
+    if (!inRange(*rpmLimitNeutral, 1200.0f, 12000.0f)) return false;
     if (*rpmIdle >= *rpmLimit) return false;
     if (*rpmLimitNeutral > *rpmLimit * 1.5f) return false;
     if (*resistance < 0.0f || *resistance > 3000.0f) return false;
@@ -355,11 +355,11 @@ bool tunerClose(float a, float b, float tolerance) {
 
 // 写入安全范围：这里只是最后一道保险，正常路径另有「唯一对象 + 签名」约束。
 constexpr float kMinScale = 0.9f;
-constexpr float kMaxScale = 3.0f;
+constexpr float kMaxScale = 12.0f;
 constexpr float kMinWriteTorque = 50.0f;
-constexpr float kMaxWriteTorque = 25000.0f;
+constexpr float kMaxWriteTorque = 38000.0f;
 constexpr float kMinWriteRpm = 400.0f;
-constexpr float kMaxWriteRpm = 6000.0f;
+constexpr float kMaxWriteRpm = 12000.0f;
 constexpr uint64_t kGuardIntervalMs = 5000;
 constexpr uint64_t kMaintenanceIntervalMs = 1000;
 
@@ -429,11 +429,11 @@ bool engineValuesPlausible(const EngineFieldValues& values) {
         return false;
     }
     if (!std::isfinite(values.rpmLimit) || values.rpmLimit < 1200.0f ||
-        values.rpmLimit > (selectedGame() == GameId::Ats ? 10000.0f : 4500.0f)) {
+        values.rpmLimit > 12000.0f) {
         return false;
     }
     if (!std::isfinite(values.rpmLimitNeutral) || values.rpmLimitNeutral < 1200.0f ||
-        values.rpmLimitNeutral > (selectedGame() == GameId::Ats ? 10000.0f : 4500.0f)) {
+        values.rpmLimitNeutral > 12000.0f) {
         return false;
     }
     if (values.rpmIdle >= values.rpmLimit) return false;
@@ -550,7 +550,7 @@ void EngineTuner::restoreAndDetach() {
                                : "已停止动力调节" + (detail.empty() ? "" : "：" + detail));
 }
 
-bool EngineTuner::apply(float scale, bool raiseLimit, std::string* error) {
+bool EngineTuner::apply(float scale, bool raiseLimit, std::string* error, float rpmScale) {
     if (const std::string reason = structuralWriteBlockReason(); !reason.empty()) {
         if (error) *error = reason;
         return false;
@@ -561,16 +561,23 @@ bool EngineTuner::apply(float scale, bool raiseLimit, std::string* error) {
         return false;
     }
     if (!std::isfinite(scale) || scale < kMinScale || scale > kMaxScale) {
-        if (error) *error = "动力倍率超出允许范围（0.9–3.0）";
+        if (error) *error = "动力倍率超出允许范围（0.9–12.0）";
         return false;
     }
-    if (tunerClose(scale, 1.0f, 0.0001f) && !raiseLimit) {
+    const float effectiveRpmScale = (rpmScale > 0.0f) ? rpmScale : (raiseLimit ? 1.10f : 1.0f);
+    if (!std::isfinite(effectiveRpmScale) || effectiveRpmScale < 1.0f || effectiveRpmScale > 4.0f) {
+        if (error) *error = "转速上限倍率超出允许范围（1.0–4.0）";
+        return false;
+    }
+    const bool effectiveRaise = effectiveRpmScale > 1.001f;
+    if (tunerClose(scale, 1.0f, 0.0001f) && !effectiveRaise) {
         // 等价于“恢复原值”
         const bool hadActive = activeObject_ != 0;
         const bool ok = restoreActiveLocked(true, error);
         active_ = false;
         scale_ = 1.0f;
         raiseLimit_ = false;
+        rpmScale_ = 1.0f;
         if (hadActive) bumpRevisionLocked();  // 恢复状态变化
         if (ok) setStatusLocked(summaryLocked());
         if (!hadActive && !remoteCreds_.empty()) {
@@ -585,9 +592,10 @@ bool EngineTuner::apply(float scale, bool raiseLimit, std::string* error) {
         return ok;
     }
     scale_ = scale;
-    raiseLimit_ = raiseLimit;
+    raiseLimit_ = effectiveRaise;
+    rpmScale_ = effectiveRpmScale;
     std::string applyError;
-    if (!applyLocked(scale, raiseLimit, &applyError)) {
+    if (!applyLocked(scale, effectiveRaise, effectiveRpmScale, &applyError)) {
         if (guardStopped_) {
             if (error) *error = applyError;
             return false;  // 保留守卫设置的真实恢复状态，勿用通用文案覆盖
@@ -614,6 +622,7 @@ bool EngineTuner::release(std::string* error) {
     active_ = false;
     scale_ = 1.0f;
     raiseLimit_ = false;
+    rpmScale_ = 1.0f;
     if (!activeObject_) {
         for (const auto& [address, state] : objects_) {
             if (state.hasWritten) { activeObject_ = address; break; }
@@ -658,7 +667,7 @@ bool EngineTuner::maintenanceLocked(std::string* error) {
         return false;
     }
     std::string applyError;
-    if (!applyLocked(scale_, raiseLimit_, &applyError)) {
+    if (!applyLocked(scale_, raiseLimit_, rpmScale_, &applyError)) {
         // 联机闸门自行设置状态并关闭 active_；不要把还原失败信息覆盖为泛化暂停。
         if (active_) setStatusLocked("动力调节已暂停：" + applyError);
         if (error) *error = applyError;
@@ -669,7 +678,7 @@ bool EngineTuner::maintenanceLocked(std::string* error) {
     return true;
 }
 
-bool EngineTuner::applyLocked(float scale, bool raiseLimit, std::string* error) {
+bool EngineTuner::applyLocked(float scale, bool raiseLimit, float rpmScale, std::string* error) {
     guardStopped_ = false;
     if (!memory_ || !memory_->usable()) {
         if (error) *error = "尚未附加到游戏进程";
@@ -773,7 +782,7 @@ bool EngineTuner::applyLocked(float scale, bool raiseLimit, std::string* error) 
 
     // 5) 计算目标值并做安全范围检查
     EngineFieldValues values;
-    if (!computeValuesLocked(state, scale, raiseLimit, &values, error)) return false;
+    if (!computeValuesLocked(state, scale, raiseLimit, rpmScale, &values, error)) return false;
 
     // 6) 写入 + 回读验证（任一环节失败都会回滚）
     if (!writeValuesLocked(target, state, values, error)) return false;
@@ -862,14 +871,15 @@ bool EngineTuner::restoreActiveLocked(bool strict, std::string* error) {
 }
 
 bool EngineTuner::computeValuesLocked(const ObjectState& state, float scale, bool raiseLimit,
-                                      EngineFieldValues* out, std::string* error) const {
+                                      float rpmScale, EngineFieldValues* out, std::string* error) const {
     EngineFieldValues values = state.base;
     values.torque = state.base.torque * scale;
     if (state.useCopyA) values.copyA = state.base.copyA * scale;
     if (state.useCopyB) values.copyB = state.base.copyB * scale;
-    if (raiseLimit) {
-        values.rpmLimit = std::floor(state.base.rpmLimit * 1.10f + 0.5f);
-        values.rpmLimitNeutral = std::floor(state.base.rpmLimitNeutral * 1.10f + 0.5f);
+    const float effRpm = (rpmScale > 1.001f) ? rpmScale : (raiseLimit ? 1.10f : 1.0f);
+    if (effRpm > 1.001f) {
+        values.rpmLimit = (std::min)(kMaxWriteRpm, std::floor(state.base.rpmLimit * effRpm + 0.5f));
+        values.rpmLimitNeutral = (std::min)(kMaxWriteRpm, std::floor(state.base.rpmLimitNeutral * effRpm + 0.5f));
     } else {
         values.rpmLimit = state.base.rpmLimit;
         values.rpmLimitNeutral = state.base.rpmLimitNeutral;
@@ -1096,7 +1106,13 @@ std::string EngineTuner::summaryLocked() const {
                         (double)it->second.base.torque * (double)scale_);
         }
     }
-    if (raiseLimit_) text += "，转速上限 +10%";
+    if (rpmScale_ > 1.001f) {
+        if (tunerClose(rpmScale_, 1.10f, 0.005f)) {
+            text += "，转速上限 +10%";
+        } else {
+            text += fmt("，转速上限 %.2f×", (double)rpmScale_);
+        }
+    }
     return text;
 }
 

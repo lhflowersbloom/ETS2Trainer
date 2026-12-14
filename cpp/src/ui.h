@@ -161,6 +161,8 @@ struct AppState {
     // Unapplied UI draft; selection never writes to the game until Apply is pressed.
     int   engineDraftOption = 0;
     bool  engineDraftRaiseLimit = false;
+    int   engineRpmOption = 0;
+    int   engineDraftRpmOption = 0;
     int   engineDraftSourceOption = -1;
     bool  engineDraftSourceRaiseLimit = false;
     DWORD engineDraftPid = 0;
@@ -377,7 +379,7 @@ void startLocateEconomy(AppState& app);
 // directModifyMoney / directModifyXp / startLocateEconomy / clearLocatedEconomy，
 // 仅供 renderMoneyTab 内部使用。
 // option: 0=恢复原厂, 1=1.25×, 2=1.50×, 3=2.00×
-void applyEnginePower(AppState& app, int option, bool raiseLimit);
+void applyEnginePower(AppState& app, int option, bool raiseLimit, int rpmOption = -1);
 
 // 无界面自检：确保每个功能面板绑定到自己的输入与锁定状态。
 bool validatePanelBindings(std::string* error);

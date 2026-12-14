@@ -1275,9 +1275,11 @@ void toggleAutoVehicleLock(AppState& app, bool fuel, bool enabled, bool electric
 // ---------- 发动机动力调节 ----------
 namespace {
 
-constexpr float kEngineScales[] = {1.0f, 1.25f, 1.50f, 2.00f, 3.00f, 5.00f, 8.00f, 10.00f};
+constexpr float kEngineScales[] = {1.00f, 1.50f, 2.50f, 4.50f, 7.50f, 10.00f};
+constexpr float kEngineRpmScales[] = {1.00f, 1.20f, 1.65f, 2.30f, 3.30f, 4.00f};
+constexpr const char* kEngineSpeedLabels[] = {"原厂", "180 km/h", "250 km/h", "350 km/h", "500 km/h", "600 km/h"};
+constexpr const char* kEngineSpeedShort[] = {"原厂", "180", "250", "350", "500", "600"};
 constexpr int   kEngineScaleCount = static_cast<int>(sizeof(kEngineScales) / sizeof(kEngineScales[0]));
-constexpr float kEngineRpmScales[] = {1.0f, 1.10f, 1.50f, 2.00f, 3.00f, 3.50f};
 constexpr int   kEngineRpmCount = static_cast<int>(sizeof(kEngineRpmScales) / sizeof(kEngineRpmScales[0]));
 
 // 创建（并按需恢复上次运行的记录）动力调节器。
@@ -1323,7 +1325,7 @@ void applyEnginePower(AppState& app, int option, bool raiseLimit, int rpmOption)
     }
     const int index = (option < 0 || option >= kEngineScaleCount) ? 0 : option;
     const int rpmIdx = (rpmOption >= 0 && rpmOption < kEngineRpmCount)
-        ? rpmOption : (raiseLimit ? 1 : 0);
+        ? rpmOption : index;
     const float rpmScale = kEngineRpmScales[rpmIdx];
     const bool effectiveRaise = rpmIdx > 0;
     EngineTuner& tuner = ensureEngineTuner(app);
@@ -3646,9 +3648,10 @@ void renderVehicleTabImpl(AppState& app) {
         ui::heading(telemetry ? fmt("%.1f%%", wear * 100).c_str() : "—", 29);
         ::ImGui::TextDisabled(telemetry ? "发动机 / 变速箱 / 车身 / 车轮" : "未读取到有效车辆状态");
         ::ImGui::TableNextColumn();
-        ::ImGui::TextDisabled("当前动力倍率");
-        ui::heading(fmt("%.2f ×", kEngineScales[std::clamp(app.enginePowerOption, 0, kEngineScaleCount - 1)]).c_str(), 29);
-        ::ImGui::TextDisabled(app.enginePowerOption == 0 ? "原厂基准" : "后台保持中");
+        ::ImGui::TextDisabled("当前速度上限");
+        const int activeOpt = std::clamp(app.enginePowerOption, 0, kEngineScaleCount - 1);
+        ui::heading(kEngineSpeedLabels[activeOpt], 29);
+        ::ImGui::TextDisabled(activeOpt == 0 ? "原厂基准" : fmt("扭矩 %.1f× · 转速 %.2f×", kEngineScales[activeOpt], kEngineRpmScales[activeOpt]).c_str());
         ::ImGui::EndTable();
     }
     ui::endCard();
@@ -3666,29 +3669,27 @@ void renderVehicleTabImpl(AppState& app) {
     const int columns = ::ImGui::GetContentRegionAvail().x >= 820 ? 2 : 1;
     if (::ImGui::BeginTable("##vehicle_controls", columns, ImGuiTableFlags_SizingStretchSame)) {
         ::ImGui::TableNextColumn();
-        ui::beginCard("##engine_power", "动力调校");
-        ::ImGui::TextDisabled("目标扭矩倍率 / 应用后生效");
-        ui::heading(fmt("%.2f ×", kEngineScales[std::clamp(app.engineDraftOption, 0, kEngineScaleCount - 1)]).c_str(), 36);
+        ui::beginCard("##engine_power", "速度上限 / 动力调校");
+        const int draftOpt = std::clamp(app.engineDraftOption, 0, kEngineScaleCount - 1);
+        ::ImGui::TextDisabled("选择目标极速档位（自动匹配扭矩与转速上限，应用后生效）");
+        ui::heading(kEngineSpeedLabels[draftOpt], 36);
+        ::ImGui::TextDisabled(draftOpt == 0 ? "恢复原厂扭矩与转速上限"
+            : fmt("自动配置：扭矩 %.1f× · 转速上限 %.2f×（请确认游戏内已关闭卡车限速器）",
+                  kEngineScales[draftOpt], kEngineRpmScales[draftOpt]).c_str());
         ::ImGui::SetNextItemWidth(-1);
         ::ImGui::SliderInt("##power_draft", &app.engineDraftOption, 0, kEngineScaleCount - 1, "", ImGuiSliderFlags_NoInput);
-        static const char* presets[] = {"原厂", "1.25×", "1.50×", "2.00×", "3.00×", "5.00×", "8.00×", "10.0×"};
         for (int i = 0; i < kEngineScaleCount; ++i) {
-            if (i && i != 4) ui::nextButton(presets[i]);
-            if (ui::choice(presets[i], app.engineDraftOption == i)) app.engineDraftOption = i;
-        }
-        ::ImGui::Spacing();
-        ::ImGui::TextDisabled("转速上限倍率（决定最高极速，400~500 码建议 3.0×~3.5×）");
-        static const char* rpmPresets[] = {"原厂", "+10%", "1.5×", "2.0×", "3.0×(约450码)", "3.5×(约520码)"};
-        for (int i = 0; i < kEngineRpmCount; ++i) {
-            if (i && i != 4) ui::nextButton(rpmPresets[i]);
-            if (ui::choice(rpmPresets[i], app.engineDraftRpmOption == i)) {
+            if (i) ui::nextButton(kEngineSpeedShort[i]);
+            if (ui::choice(kEngineSpeedShort[i], app.engineDraftOption == i)) {
+                app.engineDraftOption = i;
                 app.engineDraftRpmOption = i;
                 app.engineDraftRaiseLimit = (i > 0);
             }
         }
         ::ImGui::Spacing();
-        if (ui::primaryButton("应用调校")) {
-            applyEnginePower(app, app.engineDraftOption, app.engineDraftRpmOption > 0, app.engineDraftRpmOption);
+        if (ui::primaryButton("应用速度上限")) {
+            const int sel = std::clamp(app.engineDraftOption, 0, kEngineScaleCount - 1);
+            applyEnginePower(app, sel, sel > 0, sel);
             app.engineDraftSourceOption = -1;
         }
         ui::nextButton("恢复原厂");

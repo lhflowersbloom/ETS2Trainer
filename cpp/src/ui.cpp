@@ -1275,8 +1275,9 @@ void toggleAutoVehicleLock(AppState& app, bool fuel, bool enabled, bool electric
 // ---------- 发动机动力调节 ----------
 namespace {
 
-constexpr float kEngineScales[] = {1.00f, 1.50f, 2.50f, 4.50f, 7.50f, 10.00f};
-constexpr float kEngineRpmScales[] = {1.00f, 1.20f, 1.65f, 2.30f, 3.30f, 4.00f};
+constexpr float kEngineScales[] = {1.00f, 1.80f, 3.00f, 5.00f, 8.00f, 10.00f};
+constexpr float kEngineRpmScales[] = {1.00f, 1.10f, 1.12f, 1.15f, 1.18f, 1.20f};
+constexpr float kEngineDiffDivisors[] = {1.00f, 1.35f, 1.85f, 2.60f, 3.70f, 4.50f};
 constexpr const char* kEngineSpeedLabels[] = {"原厂", "180 km/h", "250 km/h", "350 km/h", "500 km/h", "600 km/h"};
 constexpr const char* kEngineSpeedShort[] = {"原厂", "180", "250", "350", "500", "600"};
 constexpr int   kEngineScaleCount = static_cast<int>(sizeof(kEngineScales) / sizeof(kEngineScales[0]));
@@ -1327,6 +1328,7 @@ void applyEnginePower(AppState& app, int option, bool raiseLimit, int rpmOption)
     const int rpmIdx = (rpmOption >= 0 && rpmOption < kEngineRpmCount)
         ? rpmOption : index;
     const float rpmScale = kEngineRpmScales[rpmIdx];
+    const float diffDiv = kEngineDiffDivisors[index];
     const bool effectiveRaise = rpmIdx > 0;
     EngineTuner& tuner = ensureEngineTuner(app);
 
@@ -1371,7 +1373,7 @@ void applyEnginePower(AppState& app, int option, bool raiseLimit, int rpmOption)
                      engineGuardFor(app.pid));
     }
     std::string error;
-    const bool ok = tuner.apply(kEngineScales[index], effectiveRaise, &error, rpmScale);
+    const bool ok = tuner.apply(kEngineScales[index], effectiveRaise, &error, rpmScale, diffDiv);
     app.enginePowerOption = ok ? index : 0;
     app.engineRaiseLimit = ok ? effectiveRaise : false;
     app.engineRpmOption = ok ? rpmIdx : 0;
@@ -3651,7 +3653,7 @@ void renderVehicleTabImpl(AppState& app) {
         ::ImGui::TextDisabled("当前速度上限");
         const int activeOpt = std::clamp(app.enginePowerOption, 0, kEngineScaleCount - 1);
         ui::heading(kEngineSpeedLabels[activeOpt], 29);
-        ::ImGui::TextDisabled(activeOpt == 0 ? "原厂基准" : fmt("扭矩 %.1f× · 转速 %.2f×", kEngineScales[activeOpt], kEngineRpmScales[activeOpt]).c_str());
+        ::ImGui::TextDisabled(activeOpt == 0 ? "原厂基准" : fmt("扭矩 %.1f× · 速比 ÷%.2f", kEngineScales[activeOpt], kEngineDiffDivisors[activeOpt]).c_str());
         ::ImGui::EndTable();
     }
     ui::endCard();
@@ -3673,9 +3675,9 @@ void renderVehicleTabImpl(AppState& app) {
         const int draftOpt = std::clamp(app.engineDraftOption, 0, kEngineScaleCount - 1);
         ::ImGui::TextDisabled("选择目标极速档位（自动匹配扭矩与转速上限，应用后生效）");
         ui::heading(kEngineSpeedLabels[draftOpt], 36);
-        ::ImGui::TextDisabled(draftOpt == 0 ? "恢复原厂扭矩与转速上限"
-            : fmt("自动配置：扭矩 %.1f× · 转速上限 %.2f×（请确认游戏内已关闭卡车限速器）",
-                  kEngineScales[draftOpt], kEngineRpmScales[draftOpt]).c_str());
+        ::ImGui::TextDisabled(draftOpt == 0 ? "恢复原厂扭矩、转速与主减速比"
+            : fmt("自动配置：扭矩 %.1f× · 转速 %.2f× · 变速箱速比 ÷%.2f（请确认游戏内已关闭卡车限速器）",
+                  kEngineScales[draftOpt], kEngineRpmScales[draftOpt], kEngineDiffDivisors[draftOpt]).c_str());
         ::ImGui::SetNextItemWidth(-1);
         ::ImGui::SliderInt("##power_draft", &app.engineDraftOption, 0, kEngineScaleCount - 1, "", ImGuiSliderFlags_NoInput);
         for (int i = 0; i < kEngineScaleCount; ++i) {

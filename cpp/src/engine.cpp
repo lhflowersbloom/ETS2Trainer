@@ -239,7 +239,7 @@ bool readTransmissionSignature(const ProcessMemory& memory, uint64_t address, fl
         !readFloat(memory, address + transmission_runtime::kStallTorqueRatio, stall)) {
         return false;
     }
-    return inRange(*differential, 1.5f, 9.0f) && inRange(*stall, 0.4f, 6.0f);
+    return inRange(*differential, 0.30f, 9.0f) && inRange(*stall, 0.4f, 6.0f);
 }
 
 }  // namespace
@@ -463,6 +463,24 @@ bool GameEngineResolver::resolve(uint64_t* engineObject, std::string* error) {
     return true;
 }
 
+bool GameEngineResolver::resolveTransmission(uint64_t* transmissionObject, std::string* error) {
+    if (!memory_ || !memory_->isOpen()) {
+        if (error) *error = "游戏进程尚未附加";
+        return false;
+    }
+    uint64_t context = 0;
+    if (!resolvePlayerContext(*memory_, pid_, &context, error)) return false;
+    EngineTarget target;
+    if (!locateEngineTarget(*memory_, context, &target, error)) return false;
+    if (!target.transmissionData) {
+        if (error) *error = "未找到变速箱数据对象";
+        return false;
+    }
+    *transmissionObject = target.transmissionData;
+    if (error) error->clear();
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // 动力调节
 // ---------------------------------------------------------------------------
@@ -514,6 +532,7 @@ void EngineTuner::restoreAndDetach() {
     std::lock_guard<std::mutex> lock(mutex_);
     // guard 命中/后台异常时 active_ 可能已经为 false，但未恢复的记录还存在；
     // 退出时必须继续尝试恢复，而不是只检查 active_。
+    restoreTransmissionLocked();
     uint64_t target = activeObject_;
     if (!target) {
         for (const auto& [address, state] : objects_) {
@@ -550,7 +569,8 @@ void EngineTuner::restoreAndDetach() {
                                : "已停止动力调节" + (detail.empty() ? "" : "：" + detail));
 }
 
-bool EngineTuner::apply(float scale, bool raiseLimit, std::string* error, float rpmScale) {
+bool EngineTuner::apply(float scale, bool raiseLimit, std::string* error, float rpmScale,
+                        float diffDivisor) {
     if (const std::string reason = structuralWriteBlockReason(); !reason.empty()) {
         if (error) *error = reason;
         return false;
@@ -569,15 +589,19 @@ bool EngineTuner::apply(float scale, bool raiseLimit, std::string* error, float 
         if (error) *error = "转速上限倍率超出允许范围（1.0–4.0）";
         return false;
     }
+    const float effectiveDiffDiv = (std::isfinite(diffDivisor) && diffDivisor > 1.0f)
+        ? (std::min)(6.0f, diffDivisor) : 1.0f;
     const bool effectiveRaise = effectiveRpmScale > 1.001f;
-    if (tunerClose(scale, 1.0f, 0.0001f) && !effectiveRaise) {
+    if (tunerClose(scale, 1.0f, 0.0001f) && !effectiveRaise && effectiveDiffDiv <= 1.001f) {
         // 等价于“恢复原值”
+        restoreTransmissionLocked();
         const bool hadActive = activeObject_ != 0;
         const bool ok = restoreActiveLocked(true, error);
         active_ = false;
         scale_ = 1.0f;
         raiseLimit_ = false;
         rpmScale_ = 1.0f;
+        diffDivisor_ = 1.0f;
         if (hadActive) bumpRevisionLocked();  // 恢复状态变化
         if (ok) setStatusLocked(summaryLocked());
         if (!hadActive && !remoteCreds_.empty()) {
@@ -594,6 +618,7 @@ bool EngineTuner::apply(float scale, bool raiseLimit, std::string* error, float 
     scale_ = scale;
     raiseLimit_ = effectiveRaise;
     rpmScale_ = effectiveRpmScale;
+    diffDivisor_ = effectiveDiffDiv;
     std::string applyError;
     if (!applyLocked(scale, effectiveRaise, effectiveRpmScale, &applyError)) {
         if (guardStopped_) {
@@ -619,10 +644,12 @@ bool EngineTuner::apply(float scale, bool raiseLimit, std::string* error, float 
 
 bool EngineTuner::release(std::string* error) {
     std::lock_guard<std::mutex> lock(mutex_);
+    restoreTransmissionLocked();
     active_ = false;
     scale_ = 1.0f;
     raiseLimit_ = false;
     rpmScale_ = 1.0f;
+    diffDivisor_ = 1.0f;
     if (!activeObject_) {
         for (const auto& [address, state] : objects_) {
             if (state.hasWritten) { activeObject_ = address; break; }
@@ -692,6 +719,7 @@ bool EngineTuner::applyLocked(float scale, bool raiseLimit, float rpmScale, std:
         std::string reason;
         if (!guard_(&reason)) {
             guardStopped_ = true;
+            restoreTransmissionLocked();
             std::string detail;
             RestoreOutcome outcome = RestoreOutcome::Ok;
             const bool hadActive = activeObject_ != 0;
@@ -786,6 +814,8 @@ bool EngineTuner::applyLocked(float scale, bool raiseLimit, float rpmScale, std:
 
     // 6) 写入 + 回读验证（任一环节失败都会回滚）
     if (!writeValuesLocked(target, state, values, error)) return false;
+
+    applyTransmissionLocked(diffDivisor_);
 
     state.written = values;
     state.hasWritten = true;
@@ -1113,7 +1143,63 @@ std::string EngineTuner::summaryLocked() const {
             text += fmt("，转速上限 %.2f×", (double)rpmScale_);
         }
     }
+    if (transHasWritten_ && transBaseDiff_ > 0.0f && transWrittenDiff_ > 0.0f) {
+        text += fmt("，主减速比 %.2f → %.2f", (double)transBaseDiff_, (double)transWrittenDiff_);
+    }
     return text;
+}
+
+void EngineTuner::applyTransmissionLocked(float diffDivisor) {
+    if (diffDivisor <= 1.001f) {
+        restoreTransmissionLocked();
+        return;
+    }
+    if (!memory_ || !memory_->usable() || !resolver_) return;
+    uint64_t transObj = 0;
+    if (!resolver_->resolveTransmission(&transObj, nullptr) || !transObj) return;
+    if (activeTransObject_ != 0 && activeTransObject_ != transObj) {
+        restoreTransmissionLocked();
+    }
+    float currentDiff = 0.0f;
+    if (!tunerReadFloat(*memory_, transObj + transmission_runtime::kDifferentialRatio, &currentDiff) ||
+        currentDiff < 0.30f || currentDiff > 9.0f) {
+        return;
+    }
+    if (activeTransObject_ != transObj || !transHasWritten_) {
+        activeTransObject_ = transObj;
+        transBaseDiff_ = currentDiff;
+    } else if (!tunerClose(currentDiff, transWrittenDiff_, 0.01f) &&
+               !tunerClose(currentDiff, transBaseDiff_, 0.01f)) {
+        transBaseDiff_ = currentDiff;
+    }
+    const float targetDiff = (std::max)(0.35f, transBaseDiff_ / diffDivisor);
+    if (tunerClose(currentDiff, targetDiff, 0.005f)) {
+        transWrittenDiff_ = targetDiff;
+        transHasWritten_ = true;
+        return;
+    }
+    if (tunerWriteFloat(*memory_, transObj + transmission_runtime::kDifferentialRatio, targetDiff)) {
+        float check = 0.0f;
+        if (tunerReadFloat(*memory_, transObj + transmission_runtime::kDifferentialRatio, &check) &&
+            tunerClose(check, targetDiff, 0.01f)) {
+            transWrittenDiff_ = targetDiff;
+            transHasWritten_ = true;
+        }
+    }
+}
+
+void EngineTuner::restoreTransmissionLocked() {
+    if (transHasWritten_ && activeTransObject_ && memory_ && memory_->usable() && transBaseDiff_ >= 0.35f) {
+        float currentDiff = 0.0f;
+        if (tunerReadFloat(*memory_, activeTransObject_ + transmission_runtime::kDifferentialRatio, &currentDiff) &&
+            tunerClose(currentDiff, transWrittenDiff_, 0.02f)) {
+            tunerWriteFloat(*memory_, activeTransObject_ + transmission_runtime::kDifferentialRatio, transBaseDiff_);
+        }
+    }
+    activeTransObject_ = 0;
+    transBaseDiff_ = 0.0f;
+    transWrittenDiff_ = 0.0f;
+    transHasWritten_ = false;
 }
 
 float EngineTuner::scale() const {

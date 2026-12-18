@@ -145,6 +145,12 @@ public:
     virtual ~EngineTargetResolver() = default;
     // 返回当前玩家车辆的发动机数据对象地址；无法唯一确定时必须返回 false。
     virtual bool resolve(uint64_t* engineObject, std::string* error) = 0;
+    // 可选：返回当前玩家车辆的变速箱数据对象地址（用于同步缩放主减速比）。
+    virtual bool resolveTransmission(uint64_t* transmissionObject, std::string* error) {
+        (void)transmissionObject;
+        (void)error;
+        return false;
+    }
 };
 
 // 生产实现：固定版本指纹 + 4 级指针链 + 附属总成容器内唯一签名命中。
@@ -152,6 +158,7 @@ class GameEngineResolver final : public EngineTargetResolver {
 public:
     GameEngineResolver(ProcessMemory* memory, DWORD pid) : memory_(memory), pid_(pid) {}
     bool resolve(uint64_t* engineObject, std::string* error) override;
+    bool resolveTransmission(uint64_t* transmissionObject, std::string* error) override;
 
 private:
     ProcessMemory* memory_ = nullptr;
@@ -200,8 +207,10 @@ public:
     // 尽力写回原值后再 detach（用于退出、分离、重新附加）。
     void restoreAndDetach();
 
-    // scale: 1.0 = 原厂扭矩；raiseLimit 为真时把转速上限提高 10%；rpmScale > 1.0 时按指定倍率提高转速上限。
-    bool apply(float scale, bool raiseLimit, std::string* error, float rpmScale = 0.0f);
+    // scale: 1.0 = 原厂扭矩；raiseLimit 为真时把转速上限提高 10%；rpmScale > 1.0 时按指定倍率提高转速上限；
+    // diffDivisor > 1.0 时同步按比例降低变速箱主减速比，使发动机在黄金扭矩区间即可达到高极速。
+    bool apply(float scale, bool raiseLimit, std::string* error, float rpmScale = 0.0f,
+               float diffDivisor = 1.0f);
     // 写回当前对象的原厂值并停止保持。
     bool release(std::string* error);
     // 单次保持/复查：重新定位、处理换车、失败即恢复。后台线程每秒调用一次。
@@ -254,6 +263,8 @@ private:
     enum class RestoreOutcome { Ok, NotOurs, Failed };
 
     bool applyLocked(float scale, bool raiseLimit, float rpmScale, std::string* error);
+    void applyTransmissionLocked(float diffDivisor);
+    void restoreTransmissionLocked();
     bool maintenanceLocked(std::string* error);
     RestoreOutcome restoreObjectLocked(uint64_t address, std::string* detail);
     bool restoreActiveLocked(bool strict, std::string* error);
@@ -292,6 +303,11 @@ private:
     float scale_ = 1.0f;
     bool raiseLimit_ = false;
     float rpmScale_ = 1.0f;
+    float diffDivisor_ = 1.0f;
+    uint64_t activeTransObject_ = 0;
+    float transBaseDiff_ = 0.0f;
+    float transWrittenDiff_ = 0.0f;
+    bool transHasWritten_ = false;
     uint64_t activeObject_ = 0;
     std::map<uint64_t, ObjectState> objects_;
 

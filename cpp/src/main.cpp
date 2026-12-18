@@ -1311,14 +1311,21 @@ int runGameSelftest(const std::wstring& outPath) {
     check("美卡拒绝错误版本", !layoutFingerprintMatches(atsProfile, atsProfile.timestamp+1, atsProfile.imageSize, atsProfile.rootInstruction), "");
     check("美卡拒绝欧卡签名", !layoutFingerprintMatches(atsProfile, atsProfile.timestamp, atsProfile.imageSize, layoutProfile(GameId::Ets2).rootInstruction), "");
     const auto& etsProfiles=layoutProfiles(GameId::Ets2);
-    check("欧卡保留旧版并加入 1.61.1.9 与 1.62.3.3",etsProfiles.size()==3&&std::string(etsProfiles[0].version)=="1.61.1.1"&&
-        std::string(etsProfiles[1].version)=="1.61.1.9"&&std::string(etsProfiles[2].version)=="1.62.3.3","");
+    check("欧卡保留旧版并加入 1.61.1.9、1.62.3.3 与 1.62.4.2",etsProfiles.size()==4&&std::string(etsProfiles[0].version)=="1.61.1.1"&&
+        std::string(etsProfiles[1].version)=="1.61.1.9"&&std::string(etsProfiles[2].version)=="1.62.3.3"&&
+        std::string(etsProfiles[3].version)=="1.62.4.2","");
     const auto& etsNew=etsProfiles.at(1);
     const auto& ets162=etsProfiles.at(2);
+    const auto& ets1624=etsProfiles.at(3);
     check("欧卡 1.62.3.3 正确指纹及燃油公式通过",
         layoutFingerprintMatches(ets162,0x6AF6FD2F,0x39BE000,ets162.rootInstruction)&&
         layoutFuelFormulaMatches(ets162,ets162.fuelFormulaInstruction)&&
         ets162.fuelCorrectionOffset==0x1158&&ets162.fuelRatioOffset==0x1C0,"");
+    check("欧卡 1.62.4.2 正确指纹、燃油公式及经济虚表通过",
+        layoutFingerprintMatches(ets1624,0x6B1FC7B1,0x39F9000,ets1624.rootInstruction)&&
+        layoutFuelFormulaMatches(ets1624,ets1624.fuelFormulaInstruction)&&
+        ets1624.fuelCorrectionOffset==0x1158&&ets1624.fuelRatioOffset==0x1C0&&
+        ets1624.bankVtableRva==0x23107D8&&ets1624.economyVtableRva==0x229F558,"");
     check("欧卡新版正确指纹通过",layoutFingerprintMatches(etsNew,0x6ACDF049,0x398B000,etsNew.rootInstruction),"");
     check("欧卡新版拒绝不同构建",!layoutFingerprintMatches(etsNew,etsNew.timestamp+1,etsNew.imageSize,etsNew.rootInstruction)&&
         !layoutFingerprintMatches(etsNew,etsNew.timestamp,etsNew.imageSize+0x1000,etsNew.rootInstruction),"");
